@@ -78,6 +78,20 @@ fn status_only(status: u16, body: &[u8]) -> anyhow::Result<()> {
     unit(status, body)
 }
 
+fn external_apps_note(ui: &mut Ui) {
+    SettingsPage::body(ui, crate::i18n::t("broadcast.external_apps"));
+    ui.horizontal_wrapped(|ui| {
+        for (label, url) in [
+            ("broadcast.app_larix", "https://softvelum.com/larix/"),
+            ("broadcast.app_obs", "https://obsproject.com/"),
+        ] {
+            if ui.link(crate::i18n::t(label)).clicked() {
+                crate::android_window::open_url(ui.ctx(), url);
+            }
+        }
+    });
+}
+
 impl Broadcast {
     fn start_load(&mut self, services: &RouteServices<'_, '_>) {
         let Some(signer) = services.signer() else {
@@ -231,11 +245,7 @@ impl Broadcast {
             if Button::new().text(ui, toggle).clicked() {
                 self.show_key = !self.show_key;
             }
-            SettingsPage::body(ui, crate::i18n::t("broadcast.external_apps"));
-            ui.horizontal_wrapped(|ui| {
-                ui.hyperlink_to(crate::i18n::t("broadcast.app_larix"), "https://softvelum.com/larix/");
-                ui.hyperlink_to(crate::i18n::t("broadcast.app_obs"), "https://obsproject.com/");
-            });
+            external_apps_note(ui);
         }
         SettingsPage::label(ui, crate::i18n::t("broadcast.title"));
         SettingsPage::field(ui, &mut self.form.title, crate::i18n::t("broadcast.title_hint"), false);
@@ -267,5 +277,34 @@ impl Broadcast {
         {
             self.save(services);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note_rect(width: f32) -> egui::Rect {
+        let ctx = egui::Context::default();
+        let mut used = egui::Rect::NOTHING;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 844.0))),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(input.clone(), |ui| {
+                external_apps_note(ui);
+                used = ui.min_rect();
+            });
+            output.textures_delta.clear();
+        }
+        used
+    }
+
+    #[test]
+    fn external_apps_note_fits_a_phone_width() {
+        let rect = note_rect(390.0);
+        assert!(rect.right() <= 390.0, "note overflows: {rect:?}");
+        assert!(rect.height() > 40.0, "note did not wrap: {rect:?}");
     }
 }
