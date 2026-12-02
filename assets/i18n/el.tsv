@@ -244,3 +244,6 @@ terms.body=Το zap.stream εμφανίζει μεταδόσεις και μην
 terms.contact=Ερωτήσεις ή παράπονα: info@zap.stream
 terms.read=Ανάγνωση όρων
 terms.accept=Συμφωνώ
+broadcast.external_apps=Για να μεταδώσετε από την κάμερα του κινητού, επικολλήστε τη διεύθυνση διακομιστή και το κλειδί ροής σε μια εφαρμογή όπως το Larix Broadcaster. Σε υπολογιστή χρησιμοποιήστε το OBS Studio.
+broadcast.app_larix=Larix Broadcaster
+broadcast.app_obs=OBS Studio

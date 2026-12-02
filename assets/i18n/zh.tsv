@@ -244,3 +244,6 @@ terms.body=zap.stream 显示其他人在 Nostr 上发布的直播和聊天消息
 terms.contact=问题或投诉：info@zap.stream
 terms.read=阅读条款
 terms.accept=我同意
+broadcast.external_apps=要用手机摄像头直播，请把服务器地址和串流密钥粘贴到 Larix Broadcaster 等推流应用中。电脑上可使用 OBS Studio。
+broadcast.app_larix=Larix Broadcaster
+broadcast.app_obs=OBS Studio

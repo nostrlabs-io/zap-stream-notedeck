@@ -231,6 +231,11 @@ impl Broadcast {
             if Button::new().text(ui, toggle).clicked() {
                 self.show_key = !self.show_key;
             }
+            SettingsPage::body(ui, crate::i18n::t("broadcast.external_apps"));
+            ui.horizontal_wrapped(|ui| {
+                ui.hyperlink_to(crate::i18n::t("broadcast.app_larix"), "https://softvelum.com/larix/");
+                ui.hyperlink_to(crate::i18n::t("broadcast.app_obs"), "https://obsproject.com/");
+            });
         }
         SettingsPage::label(ui, crate::i18n::t("broadcast.title"));
         SettingsPage::field(ui, &mut self.form.title, crate::i18n::t("broadcast.title_hint"), false);

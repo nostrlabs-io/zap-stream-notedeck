@@ -56,7 +56,7 @@ are any. Every gap has an issue in the agentbench tracker.
 | Logout, multiple accounts | `pages/profile.dart` | `src/route/mod.rs Logout`, `SelectAccount` | | done |
 | Go live: endpoint, rate, balance, TOS, title, summary, tags, NSFW, goal | `widgets/stream_config.dart`, `api.dart` | `src/route/settings/broadcast.rs`, `src/zap_api.rs` | `zap_api` | done |
 | Go live: RTMP/SRT URL and key | `stream_config.dart` | `src/route/settings/broadcast.rs` | | done |
-| Go live: camera capture and publish | `pages/live.dart` (apivideo_live_stream) | none | | gap: #339 (needs a user decision) |
+| Go live: camera capture and publish | `pages/live.dart` (apivideo_live_stream) | `src/route/settings/broadcast.rs` | | decided (#339): no in-app capture, the Go live page shows the URL and key and links Larix Broadcaster and OBS Studio |
 | Deep links: zap.stream/naddr, nostr: | `app.dart` routes, intent filters | `src/deep_link.rs`, `AndroidManifest.xml` | `deep_link` | done |
 | Relay health banner | `relay_health.dart` | `src/relay_health.rs`, `src/widgets/relay_banner.rs` | `relay_health` | done |
 | i18n: 15 locales (cs da de en es fi fr hu it nl pl pt ro sv tr) | `lib/i18n` | `assets/i18n/*.tsv`, `src/i18n.rs` | `i18n` | done |
@@ -66,7 +66,7 @@ are any. Every gap has an issue in the agentbench tracker.
 
 ## Open
 
-- #339 camera broadcast. Needs a decision on the capture stack, see the issue.
+- In-app camera capture (CameraX/RootEncoder, AVFoundation/HaishinKit) is not built. #339 chose external apps for now.
 - #355 FCM push through notepush.nostrlabs.io, which is offline. The local relay check covers go
   live alerts until it is back.
 - #356 right to left layout for Arabic.

@@ -244,3 +244,6 @@ terms.body=zap.stream은 다른 사람들이 Nostr에 게시한 방송과 채팅
 terms.contact=문의 또는 불만: info@zap.stream
 terms.read=약관 읽기
 terms.accept=동의합니다
+broadcast.external_apps=휴대폰 카메라로 방송하려면 서버 URL과 스트림 키를 Larix Broadcaster 같은 방송 앱에 붙여 넣으세요. 컴퓨터에서는 OBS Studio를 사용하세요.
+broadcast.app_larix=Larix Broadcaster
+broadcast.app_obs=OBS Studio
