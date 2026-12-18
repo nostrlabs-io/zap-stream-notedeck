@@ -24,7 +24,7 @@ serde = { version = "1.0.214", features = ["derive"] }
 directories = "6.0.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 qrcode = { version = "0.14", default-features = false }
-lumina-video = { git = "https://github.com/v0l/lumina-video.git", rev = "d2e6b42d4730bee89a418e0c3a9c1792ef5093be" }
+lumina-video = { git = "https://github.com/v0l/lumina-video.git", rev = "933af022c2c923b868719e965e790d59d215452f" }
 
 nostr = { version = "0.37.0", default-features = false, features = ["std", "nip49", "nip57"] }
 nostrdb = { git = "https://github.com/damus-io/nostrdb-rs", rev = "e22e5632a75e" }
