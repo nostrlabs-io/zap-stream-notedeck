@@ -32,10 +32,23 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
+import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Metadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
+import androidx.media3.common.text.CueGroup
+import androidx.media3.extractor.metadata.id3.ChapterFrame
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -54,10 +67,14 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
     companion object {
         private const val TAG = "ExoPlayerBridge"
 
-        /** Maximum number of images to hold in the ImageReader buffer */
-        private const val MAX_IMAGES = 6
+        /** Images in the ImageReader pool when the native library has not said how many it holds */
+        private const val MAX_IMAGES = 12
 
-        private const val HELD_IMAGES = 3
+        /** How often images the native side has finished with are closed, in ms */
+        private const val IMAGE_RELEASE_INTERVAL_MS = 16L
+
+        /** How long release waits for the player thread before going on, in ms */
+        private const val RELEASE_WAIT_MS = 2000L
 
         /** Timeout for ExoPlayer creation on the HandlerThread */
         private const val INIT_TIMEOUT_SECONDS = 5L
@@ -67,12 +84,12 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
 
         init {
             try {
-                System.loadLibrary("zap_stream_app")
+                System.loadLibrary(LuminaVideo.nativeLibrary)
                 nativeLibraryLoaded = true
-                Log.i(TAG, "Loaded libzap_stream_app.so")
+                Log.i(TAG, "Loaded lib${LuminaVideo.nativeLibrary}.so")
             } catch (e: UnsatisfiedLinkError) {
                 nativeLibraryLoaded = false
-                Log.e(TAG, "Failed to load libzap_stream_app.so: ${e.message}")
+                Log.e(TAG, "Failed to load lib${LuminaVideo.nativeLibrary}.so: ${e.message}")
             }
         }
     }
@@ -90,15 +107,96 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
     // Volume before muting (to restore on unmute)
     private var volumeBeforeMute: Float = 1.0f
 
+    private var audioSink: OrderedAudioSink? = null
+    private var audioFormat: Format? = null
+    private var openAudioTracks = 0
+
+    private val audioListener = object : AnalyticsListener {
+        override fun onAudioInputFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            format: Format,
+            decoderReuseEvaluation: DecoderReuseEvaluation?,
+        ) {
+            audioFormat = format
+        }
+
+        override fun onAudioTrackInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            audioTrackConfig: AudioSink.AudioTrackConfig,
+        ) {
+            openAudioTracks += 1
+            publishAudioOutput(openedPayload(audioTrackConfig, audioFormat))
+        }
+
+        override fun onAudioTrackReleased(
+            eventTime: AnalyticsListener.EventTime,
+            audioTrackConfig: AudioSink.AudioTrackConfig,
+        ) {
+            openAudioTracks = maxOf(openAudioTracks - 1, 0)
+            if (openAudioTracks == 0) publishAudioOutput("")
+        }
+
+        override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
+            Log.w(TAG, "audio sink error with ${audioFormat?.sampleMimeType}", audioSinkError)
+        }
+    }
+
+    private fun publishAudioOutput(payload: String) {
+        if (nativeHandle == 0L || isReleased.get()) return
+        nativeOnAudioOutput(nativeHandle, payload)
+    }
+
+    private fun retriesWithoutBitstream(
+        exoPlayer: ExoPlayer,
+        error: androidx.media3.common.PlaybackException,
+    ): Boolean {
+        val fromSink = error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+            error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+        val format = audioFormat
+        if (!fromSink || format == null || audioSink?.giveUpOn(encodingOf(format)) != true) return false
+        Log.w(TAG, "the output did not take ${format.sampleMimeType}, planning again without it")
+        exoPlayer.prepare()
+        return true
+    }
+
+    fun setAudioOrders(payload: String) {
+        handler?.post {
+            val p = player
+            val sink = audioSink
+            if (p == null || sink == null) {
+                Log.w(TAG, "setAudioOrders(): this player has no ordered sink")
+                return@post
+            }
+            val before = sink.orders
+            sink.orders = AudioOrders(payload)
+            if (before.refuse == sink.orders.refuse || p.playbackState == Player.STATE_IDLE) return@post
+            p.stop()
+            p.prepare()
+        }
+    }
+
     // Player reference for lifecycle management
     private var player: ExoPlayer? = null
 
     // State tracking
     private val isReleased = AtomicBoolean(false)
     private val frameCount = AtomicInteger(0)
-    private val heldImages = ArrayDeque<android.media.Image>()
+    private val heldImages = java.util.LinkedHashMap<Long, android.media.Image>()
+    private var poolImages = MAX_IMAGES
+    private var heldAtMost = MAX_IMAGES - 2
+    private var imagesForcedBack = 0L
+    private var poolRebuilds = 0
+    private var nextImageId = 1L
     private var lastImageTimestampNs = Long.MIN_VALUE
     private var imageTimestampRegressions = 0
+
+    private var audioRefs: List<Pair<Tracks.Group, Int>> = emptyList()
+    private var textRefs: List<Pair<Tracks.Group, Int>> = emptyList()
+    @Volatile private var selectedTextId: String? = null
+    private val chapters = ArrayList<ChapterFrame>()
+    private var trackGeneration = 0L
+    var staleSelections = 0
+        private set
 
     // Player listener for cleanup on release
     private var playerListener: Player.Listener? = null
@@ -132,7 +230,11 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
      * @param builder Optional custom ExoPlayer.Builder. If null, default is used.
      * @return true if ExoPlayer was created successfully, false on timeout or error
      */
-    internal fun initializeWithPlayer(context: Context, builder: ExoPlayer.Builder? = null): Boolean {
+    internal fun initializeWithPlayer(
+        context: Context,
+        builder: ExoPlayer.Builder? = null,
+        audioOrders: String = "",
+    ): Boolean {
         if (isReleased.get()) {
             Log.w(TAG, "Cannot initialize - bridge is released")
             return false
@@ -161,7 +263,11 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
 
         handler!!.post {
             try {
-                val exoPlayer = (builder ?: ExoPlayer.Builder(context))
+                val renderers = OrderedRenderersFactory(context, AudioOrders(audioOrders))
+                val exoPlayer = (builder ?: ExoPlayer.Builder(
+                    context,
+                    renderers.setEnableDecoderFallback(true)
+                ))
                     .setLooper(handlerThread!!.looper)
                     .build()
                     .apply {
@@ -177,6 +283,16 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
                     }
 
                 player = exoPlayer
+                audioSink = renderers.sink
+                exoPlayer.addAnalyticsListener(audioListener)
+                exoPlayer.setVideoFrameMetadataListener { presentationTimeUs, releaseTimeNs, _, _ ->
+                    if (playerId != 0L && nativeLibraryLoaded && !isReleased.get()) {
+                        try {
+                            nativeOnFrameTime(playerId, releaseTimeNs, presentationTimeUs)
+                        } catch (e: UnsatisfiedLinkError) {
+                        }
+                    }
+                }
                 setupListenersAndSurface(exoPlayer)
                 success = true
                 Log.i(TAG, "ExoPlayer created on ${Thread.currentThread().name}")
@@ -234,8 +350,36 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
                 }
             }
 
+            override fun onTracksChanged(tracks: Tracks) {
+                publishMediaInfo(tracks)
+            }
+
+            override fun onMetadata(metadata: Metadata) {
+                if (collectChapters(metadata)) {
+                    publishMediaInfo(exoPlayer.currentTracks)
+                }
+            }
+
+            override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
+                publishMediaInfo(exoPlayer.currentTracks)
+            }
+
+            override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+                if (nativeHandle != 0L) {
+                    nativeOnSpeedChanged(nativeHandle, playbackParameters.speed)
+                }
+            }
+
+            override fun onCues(cueGroup: CueGroup) {
+                if (nativeHandle == 0L) return
+                val stream = selectedTextId ?: return
+                val text = cueGroup.cues.mapNotNull { it.text?.toString() }.joinToString("\n")
+                nativeOnCues(nativeHandle, stream, cueGroup.presentationTimeUs / 1000, text)
+            }
+
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 Log.e(TAG, "ExoPlayer error: ${error.message}", error)
+                if (retriesWithoutBitstream(exoPlayer, error)) return
                 if (nativeHandle != 0L) {
                     nativeOnError(nativeHandle, error.message ?: "Unknown ExoPlayer error")
                 }
@@ -268,6 +412,10 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
                 return@post
             }
             Log.d(TAG, "play($url)")
+            chapters.clear()
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
             val mediaItem = MediaItem.fromUri(url)
             p.setMediaItem(mediaItem)
             p.prepare()
@@ -325,6 +473,159 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
         }
     }
 
+    fun setSpeed(speed: Float) {
+        handler?.post { player?.playbackParameters = PlaybackParameters(speed) }
+    }
+
+    fun selectAudioTrack(index: Int, generation: Long) {
+        handler?.post {
+            if (generation != trackGeneration) {
+                Log.e(TAG, "selectAudioTrack($index): stale track list, generation $generation but current is $trackGeneration")
+                staleSelections++
+                return@post
+            }
+            val ref = audioRefs.getOrNull(index)
+            val p = player
+            if (ref == null || p == null) {
+                Log.w(TAG, "selectAudioTrack($index): no such track")
+                return@post
+            }
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .setOverrideForType(TrackSelectionOverride(ref.first.mediaTrackGroup, listOf(ref.second)))
+                .build()
+        }
+    }
+
+    fun selectSubtitleTrack(index: Int, generation: Long) {
+        handler?.post {
+            if (generation != trackGeneration) {
+                Log.e(TAG, "selectSubtitleTrack($index): stale track list, generation $generation but current is $trackGeneration")
+                staleSelections++
+                return@post
+            }
+            val p = player ?: return@post
+            val builder = p.trackSelectionParameters.buildUpon()
+            if (index < 0) {
+                builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            } else {
+                val ref = textRefs.getOrNull(index)
+                if (ref == null) {
+                    Log.w(TAG, "selectSubtitleTrack($index): no such track")
+                    return@post
+                }
+                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(ref.first.mediaTrackGroup, listOf(ref.second)))
+            }
+            p.trackSelectionParameters = builder.build()
+        }
+    }
+
+    fun selectVariant(bitrate: Int, width: Int, height: Int) {
+        handler?.post {
+            val p = player ?: return@post
+            val builder = p.trackSelectionParameters.buildUpon()
+            if (bitrate <= 0) {
+                builder.setMaxVideoBitrate(Int.MAX_VALUE)
+                    .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+            } else {
+                builder.setMaxVideoBitrate(bitrate)
+                    .setMaxVideoSize(
+                        if (width > 0) width else Int.MAX_VALUE,
+                        if (height > 0) height else Int.MAX_VALUE
+                    )
+            }
+            p.trackSelectionParameters = builder.build()
+        }
+    }
+
+    private fun collectChapters(metadata: Metadata): Boolean {
+        var added = false
+        for (i in 0 until metadata.length()) {
+            val entry = metadata.get(i)
+            if (entry is ChapterFrame && chapters.none { it.chapterId == entry.chapterId }) {
+                chapters.add(entry)
+                added = true
+            }
+        }
+        return added
+    }
+
+    private fun chapterTitle(frame: ChapterFrame): String? {
+        for (i in 0 until frame.subFrameCount) {
+            val sub = frame.getSubFrame(i)
+            if (sub is TextInformationFrame && sub.id == "TIT2") {
+                return sub.values.firstOrNull()
+            }
+        }
+        return null
+    }
+
+    private fun publishMediaInfo(tracks: Tracks) {
+        if (nativeHandle == 0L || isReleased.get()) return
+        val audio = ArrayList<Pair<Tracks.Group, Int>>()
+        val text = ArrayList<Pair<Tracks.Group, Int>>()
+        val sb = StringBuilder()
+        var variantGroup: Tracks.Group? = null
+        var selectedText: String? = null
+        for ((gi, group) in tracks.groups.withIndex()) {
+            for (ti in 0 until group.length) {
+                val f = group.getTrackFormat(ti)
+                f.metadata?.let { collectChapters(it) }
+                val id = "$gi:$ti"
+                val selected = if (group.isTrackSelected(ti)) "1" else "0"
+                val default = if (f.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0) "1" else "0"
+                when (group.type) {
+                    C.TRACK_TYPE_AUDIO -> {
+                        sb.append(audioLine(audio.size, id, f, default, selected))
+                        audio.add(Pair(group, ti))
+                    }
+                    C.TRACK_TYPE_TEXT -> {
+                        val mime = f.sampleMimeType ?: ""
+                        val bitmap = mime == "application/pgs" || mime == "application/dvbsubs" ||
+                            mime == "application/vobsub" || mime == "application/x-quicktime-tx3g-bitmap"
+                        val forced = if (f.selectionFlags and C.SELECTION_FLAG_FORCED != 0) "1" else "0"
+                        val sdh = if (f.roleFlags and (C.ROLE_FLAG_CAPTION or C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND) != 0) "1" else "0"
+                        sb.append("S\t${text.size}\t$id\t${escapeField(f.language)}\t${escapeField(f.label)}\t")
+                            .append("${escapeField(mime)}\t${if (bitmap) "1" else "0"}\t$forced\t$sdh\t$default\t$selected\n")
+                        if (group.isTrackSelected(ti)) {
+                            selectedText = id
+                        }
+                        text.add(Pair(group, ti))
+                    }
+                }
+            }
+            if (group.type == C.TRACK_TYPE_VIDEO && group.length > 1 && variantGroup == null) {
+                variantGroup = group
+            }
+        }
+        audioRefs = audio
+        textRefs = text
+        selectedTextId = selectedText
+        variantGroup?.let { group ->
+            for (ti in 0 until group.length) {
+                val f = group.getTrackFormat(ti)
+                val bitrate = if (f.bitrate > 0) f.bitrate else f.averageBitrate
+                sb.append("V\t$bitrate\t${maxOf(f.width, 0)}\t${maxOf(f.height, 0)}\t${escapeField(f.codecs)}\n")
+            }
+        }
+        for (c in chapters.sortedBy { it.startTimeMs }) {
+            sb.append("C\t${c.startTimeMs}\t${c.endTimeMs}\t${escapeField(chapterTitle(c))}\n")
+        }
+        val params = player?.trackSelectionParameters
+        val maxBitrate = params?.maxVideoBitrate ?: Int.MAX_VALUE
+        val maxWidth = params?.maxVideoWidth ?: Int.MAX_VALUE
+        val maxHeight = params?.maxVideoHeight ?: Int.MAX_VALUE
+        if (maxBitrate == Int.MAX_VALUE) {
+            sb.append("X\t\n")
+        } else {
+            sb.append("X\t$maxBitrate\t${if (maxWidth == Int.MAX_VALUE) 0 else maxWidth}\t${if (maxHeight == Int.MAX_VALUE) 0 else maxHeight}\n")
+        }
+        trackGeneration += 1
+        sb.append("G\t$trackGeneration\n")
+        nativeOnMediaInfo(nativeHandle, sb.toString())
+    }
+
     /**
      * Updates cached position/duration from the player.
      * Must be called on the player's Looper thread.
@@ -342,6 +643,15 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
      * Runs every 250ms while the player is alive.
      */
     private fun startPositionUpdater() {
+        val releaser = object : Runnable {
+            override fun run() {
+                if (!isReleased.get()) {
+                    releaseDroppedImages()
+                    handler?.postDelayed(this, IMAGE_RELEASE_INTERVAL_MS)
+                }
+            }
+        }
+        handler?.postDelayed(releaser, IMAGE_RELEASE_INTERVAL_MS)
         val updater = object : Runnable {
             override fun run() {
                 if (!isReleased.get()) {
@@ -419,20 +729,27 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
             return
         }
 
-        releaseHeldImages()
-        imageReader?.close()
-        imageReader = null
-        surface?.release()
-        surface = null
+        val oldReader = imageReader
+        val oldSurface = surface
 
         Log.i(TAG, "Setting up ImageReader: ${width}x${height}")
 
         try {
+            if (nativeLibraryLoaded) {
+                try {
+                    poolImages = nativeImagePoolSize()
+                    heldAtMost = nativeImagesHeldAtMost()
+                } catch (e: UnsatisfiedLinkError) {
+                    Log.w(TAG, "native library gave no image pool size, using $MAX_IMAGES")
+                }
+            }
+            poolRebuilds++
+            Log.i(TAG, "image pool: $poolImages images, the app holds at most $heldAtMost, rebuild $poolRebuilds")
             val newReader = ImageReader.newInstance(
                 width,
                 height,
                 ImageFormat.PRIVATE,
-                MAX_IMAGES
+                poolImages
             ).apply {
                 setOnImageAvailableListener(
                     { reader -> onImageAvailable(reader) },
@@ -442,6 +759,9 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
 
             val newSurface = newReader.surface
             player?.setVideoSurface(newSurface)
+            releaseHeldImages()
+            oldReader?.close()
+            oldSurface?.release()
 
             imageReader = newReader
             surface = newSurface
@@ -461,6 +781,18 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
         if (isReleased.get()) return
         if (!nativeLibraryLoaded) return
 
+        releaseDroppedImages()
+        while (heldImages.size >= heldAtMost) {
+            val oldest = heldImages.entries.iterator()
+            if (!oldest.hasNext()) break
+            val entry = oldest.next()
+            entry.value.close()
+            oldest.remove()
+            imagesForcedBack++
+            if (imagesForcedBack and (imagesForcedBack - 1) == 0L) {
+                Log.w(TAG, "image pool: $imagesForcedBack images taken back early so the decoder can go on (held $heldAtMost of $poolImages)")
+            }
+        }
         val image = try {
             reader.acquireLatestImage()
         } catch (e: Exception) {
@@ -470,6 +802,7 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
 
         var hardwareBuffer: HardwareBuffer? = null
         var submitted = false
+        val imageId = nextImageId++
         try {
             hardwareBuffer = image.hardwareBuffer
             if (image.timestamp <= lastImageTimestampNs) {
@@ -486,7 +819,9 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
                     image.width,
                     image.height,
                     playerId,
-                    fenceFd
+                    fenceFd,
+                    imageId,
+                    cachedPositionMs
                 )
 
                 frameCount.incrementAndGet()
@@ -497,24 +832,26 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
         } finally {
             hardwareBuffer?.close()
             if (submitted) {
-                holdImage(image)
+                heldImages[imageId] = image
             } else {
                 image.close()
             }
         }
     }
 
-    private fun holdImage(image: android.media.Image) {
-        heldImages.addLast(image)
-        while (heldImages.size > HELD_IMAGES) {
-            heldImages.removeFirst().close()
+    private fun releaseDroppedImages() {
+        if (playerId == 0L) return
+        val ids = nativeTakeReleasedImageIds(playerId) ?: return
+        for (id in ids) {
+            heldImages.remove(id)?.close()
         }
     }
 
     private fun releaseHeldImages() {
-        while (heldImages.isNotEmpty()) {
-            heldImages.removeFirst().close()
+        for (image in heldImages.values) {
+            image.close()
         }
+        heldImages.clear()
     }
 
     /**
@@ -558,9 +895,12 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
         val thread = handlerThread
         thread?.quitSafely()
         try {
-            thread?.join(2000) // 2s timeout to avoid blocking indefinitely
+            thread?.join(RELEASE_WAIT_MS)
         } catch (_: InterruptedException) {
             Log.w(TAG, "Interrupted while waiting for HandlerThread to finish")
+        }
+        if (thread?.isAlive == true) {
+            Log.w(TAG, "player thread still busy after $RELEASE_WAIT_MS ms, its late callbacks find a closed handle")
         }
         handlerThread = null
         handler = null
@@ -584,8 +924,18 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
         width: Int,
         height: Int,
         playerId: Long,
-        fenceFd: Int
+        fenceFd: Int,
+        imageId: Long,
+        positionMs: Long
     )
+
+    private external fun nativeTakeReleasedImageIds(playerId: Long): LongArray?
+
+    private external fun nativeImagePoolSize(): Int
+
+    private external fun nativeImagesHeldAtMost(): Int
+
+    private external fun nativeOnFrameTime(playerId: Long, releaseTimeNs: Long, presentationTimeUs: Long)
 
     private external fun nativeOnVideoSizeChanged(nativeHandle: Long, width: Int, height: Int)
 
@@ -594,4 +944,12 @@ class ExoPlayerBridge internal constructor(private val nativeHandle: Long = 0L) 
     private external fun nativeOnError(nativeHandle: Long, errorMessage: String)
 
     private external fun nativeOnDurationChanged(nativeHandle: Long, durationMs: Long)
+
+    private external fun nativeOnMediaInfo(nativeHandle: Long, payload: String)
+
+    private external fun nativeOnAudioOutput(nativeHandle: Long, payload: String)
+
+    private external fun nativeOnSpeedChanged(nativeHandle: Long, speed: Float)
+
+    private external fun nativeOnCues(nativeHandle: Long, stream: String, startMs: Long, text: String)
 }

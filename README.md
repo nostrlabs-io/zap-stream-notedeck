@@ -12,8 +12,9 @@ This is **ALPHA** stage software, use at your own risk!
 
 Video plays through [lumina-video](https://github.com/v0l/lumina-video) (hardware decode, zero-copy GPU frames).
 
-- Linux: `./debian.sh` (GStreamer with VA-API for zero-copy)
+- Linux: `./debian.sh` (FFmpeg with VA-API or NVDEC, PipeWire)
 - macOS / iOS: `cargo build --release` (needs `brew install ffmpeg cmake`)
+- Windows: `cargo build --release` with `FFMPEG_DIR` set to an FFmpeg development build and LLVM installed
 - Android: `./android.sh` (cargo-ndk, JDK 21, NDK 28)
 
 Set `ZAP_STREAM_FRAME_STATS=1` to log frame times every 5 seconds (always on for Android). `scripts/desktop-perf.sh` runs the app in a headless sway and summarises them; see `docs/PERF.md`.

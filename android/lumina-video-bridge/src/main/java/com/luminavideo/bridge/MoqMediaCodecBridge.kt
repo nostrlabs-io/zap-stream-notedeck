@@ -83,12 +83,12 @@ class MoqMediaCodecBridge(
 
         init {
             try {
-                System.loadLibrary("zap_stream_app")
+                System.loadLibrary(LuminaVideo.nativeLibrary)
                 nativeLibraryLoaded = true
-                Log.i(TAG, "Loaded libzap_stream_app.so")
+                Log.i(TAG, "Loaded lib${LuminaVideo.nativeLibrary}.so")
             } catch (e: UnsatisfiedLinkError) {
                 nativeLibraryLoaded = false
-                Log.e(TAG, "Failed to load libzap_stream_app.so: ${e.message}")
+                Log.e(TAG, "Failed to load lib${LuminaVideo.nativeLibrary}.so: ${e.message}")
             }
         }
     }

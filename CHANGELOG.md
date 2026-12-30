@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-30
+
+### Added
+
+- Links to external apps for going live.
+
+### Changed
+
+- New video player engine: HLS quality switching and read ahead for live streams are handled by
+  lumina-video, and Linux playback uses FFmpeg and PipeWire in place of GStreamer.
+- Linux builds need the FFmpeg and PipeWire libraries. The Windows zip ships the FFmpeg DLLs.
+- The Android app is shrunk with R8, and release files include its mapping file.
+
+### Fixed
+
+- Search results are ranked by relevance, with streams before profiles.
+- Symbols that showed as empty boxes in names and bios now render.
+- Links open with the platform browser.
+- Layout fixes on narrow screens.
+
 ## [1.3.1] - 2026-11-12
 
 Store review readiness for the Play and App Store submissions.
@@ -56,6 +76,7 @@ same Android application id and iOS bundle id. Feature status against the Flutte
   Ukrainian and Chinese strings.
 - Tag driven release workflow building the Android APK and AAB, desktop builds and SHA-256 sums.
 
-[Unreleased]: https://github.com/nostrlabs-io/zap-stream-notedeck/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/nostrlabs-io/zap-stream-notedeck/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/nostrlabs-io/zap-stream-notedeck/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/nostrlabs-io/zap-stream-notedeck/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/nostrlabs-io/zap-stream-notedeck/releases/tag/v1.3.0

@@ -73,6 +73,7 @@ class MainActivity : GameActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        LuminaVideo.nativeLibrary = "zap_stream_app"
         LuminaVideo.init(this)
         setupInsets()
         super.onCreate(savedInstanceState)

@@ -10,9 +10,10 @@ apt install -y \
     libwayland-dev \
     libxkbcommon-dev \
     libx11-dev \
-    libgstreamer1.0-dev \
-    libgstreamer-plugins-base1.0-dev \
-    gstreamer1.0-plugins-good \
-    gstreamer1.0-plugins-bad \
-    gstreamer1.0-libav
+    libpipewire-0.3-dev \
+    libavcodec-dev \
+    libavformat-dev \
+    libavutil-dev \
+    libswresample-dev \
+    libswscale-dev
 cargo build --release

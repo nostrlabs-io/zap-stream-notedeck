@@ -51,7 +51,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config libclang-dev libasound2-dev libwayland-dev libxkbcommon-dev \
-            libx11-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+            libx11-dev libpipewire-0.3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -69,7 +69,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config libclang-dev libasound2-dev libwayland-dev libxkbcommon-dev \
-            libx11-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+            libx11-dev libpipewire-0.3-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -130,7 +130,52 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows
+      - name: Find the pinned lumina-video
+        id: lumina
+        shell: bash
+        run: echo "rev=$(sed -n 's/^lumina-video = .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: v0l/lumina-video
+          ref: ${{ steps.lumina.outputs.rev }}
+          path: lumina-video
+      - name: Restore FFmpeg
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: ffmpeg-windows
+          key: ffmpeg-windows-${{ steps.lumina.outputs.rev }}
+      - uses: msys2/setup-msys2@v2
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        with:
+          msystem: MSYS
+          update: true
+          install: >-
+            make diffutils pkgconf nasm yasm curl tar xz binutils git
+      - name: Put the MSVC tools on the MSYS2 path
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $bat = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          cmd /c "`"$bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') {
+              if ($Matches[1] -in 'PATH','INCLUDE','LIB','LIBPATH') {
+                "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append
+              }
+            }
+          }
+          "MSYS2_PATH_TYPE=inherit" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Build LGPL FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: bash lumina-video/scripts/build-ffmpeg-windows.sh "$PWD/ffmpeg-windows" "$PWD/windows-deps"
+      - name: Install LLVM
+        run: choco install llvm -y
       - name: Build
+        env:
+          FFMPEG_DIR: ${{ github.workspace }}\ffmpeg-windows
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
         run: cargo build --release --locked --bin zap_stream_app
       - name: Package
         shell: bash
@@ -138,6 +183,9 @@ jobs:
           name="zap_stream-${TAG}-x86_64-pc-windows-msvc"
           mkdir -p "dist/${name}"
           cp target/release/zap_stream_app.exe "dist/${name}/"
+          cp ffmpeg-windows/bin/{avcodec,avformat,avutil,swresample,swscale}-*.dll "dist/${name}/"
+          cp ffmpeg-windows/COPYING.LGPLv2.1 ffmpeg-windows/CONFIGURE_LINE.txt ffmpeg-windows/SOURCE_URL.txt "dist/${name}/"
+          bash lumina-video/scripts/write-third-party-licenses.sh ffmpeg-windows ffmpeg-windows > "dist/${name}/THIRD_PARTY_LICENSES"
           cp README.md CHANGELOG.md "dist/${name}/"
           cd dist && 7z a "${name}.zip" "${name}" && rm -rf "${name}"
       - uses: actions/upload-artifact@v4
